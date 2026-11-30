@@ -54,6 +54,7 @@ app = FastAPI(title="HISAAB Demo API", version=APP_VERSION)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
+        "https://iitb-aws.vercel.app",           # deployed Vercel frontend
         "http://localhost:5173", "http://127.0.0.1:5173",
         "http://localhost:5174", "http://localhost:4173",
     ],

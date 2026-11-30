@@ -107,4 +107,3 @@ MSMED Act windows and Section 43B(h) flags are **indicative**; every compliance
 screen carries *"Indicative information, not legal advice"* and points to a CA.
 MSME-1 readiness is labelled *Draft*. HISAAB does not guarantee compliance,
 savings or financial outcomes, and never moves money by itself.
-IITB-AWS
