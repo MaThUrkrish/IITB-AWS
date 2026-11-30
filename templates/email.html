@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <title>PaySmart CFO Briefing</title>
+  <!--[if mso]>
+  <noscript>
+    <xml>
+      <o:OfficeDocumentSettings>
+        <o:PixelsPerInch>96</o:PixelsPerInch>
+      </o:OfficeDocumentSettings>
+    </xml>
+  </noscript>
+  <![endif]-->
+</head>
+<body style="margin:0;padding:0;background-color:#f4f4f7;font-family:Arial,Helvetica,sans-serif;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;">
+
+  <!-- Outer wrapper -->
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"
+         style="background-color:#f4f4f7;margin:0;padding:0;">
+    <tr>
+      <td align="center" style="padding:24px 12px;">
+
+        <!-- Card -->
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"
+               style="max-width:600px;background-color:#ffffff;border-radius:8px;overflow:hidden;
+                      box-shadow:0 2px 8px rgba(0,0,0,0.08);">
+
+          <!-- ── HEADER ── -->
+          <tr>
+            <td style="background-color:#1a1a2e;padding:28px 32px 24px 32px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td>
+                    <!-- Logo text -->
+                    <span style="display:inline-block;font-size:22px;font-weight:700;
+                                 color:#ffffff;letter-spacing:0.5px;">
+                      Pay<span style="color:#e94560;">Smart</span>
+                      <span style="font-weight:400;font-size:14px;color:#a0a8c0;
+                                   margin-left:6px;">CFO</span>
+                    </span>
+                  </td>
+                  <td align="right" style="vertical-align:middle;">
+                    <!-- Date badge -->
+                    <span style="display:inline-block;background-color:#16213e;
+                                 color:#a0a8c0;font-size:12px;padding:4px 12px;
+                                 border-radius:20px;white-space:nowrap;">
+                      {{DATE}}
+                    </span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- ── DIVIDER ── -->
+          <tr>
+            <td style="height:4px;background-color:#e94560;"></td>
+          </tr>
+
+          <!-- ── NARRATIVE ── -->
+          <tr>
+            <td style="padding:28px 32px 20px 32px;">
+              <p style="margin:0 0 0 0;font-size:16px;line-height:1.7;color:#222222;">
+                {{NARRATIVE}}
+              </p>
+            </td>
+          </tr>
+
+          <!-- ── SAVINGS CALLOUT ── -->
+          <tr>
+            <td style="padding:0 32px 24px 32px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"
+                     style="border:2px solid #28a745;border-radius:6px;
+                            background-color:#f0fff4;">
+                <tr>
+                  <td style="padding:14px 20px;">
+                    <p style="margin:0;font-size:14px;color:#1a7a35;font-weight:600;
+                               letter-spacing:0.2px;">
+                      &#127381; Potential savings today
+                    </p>
+                    <p style="margin:6px 0 0 0;font-size:24px;font-weight:700;color:#155724;">
+                      &#8377;{{SAVINGS_RUPEES}}
+                    </p>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- ── CTA BUTTON ── -->
+          <tr>
+            <td align="center" style="padding:0 32px 32px 32px;">
+              <!--[if mso]>
+              <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml"
+                           xmlns:w="urn:schemas-microsoft-com:office:word"
+                           href="{{APPROVE_URL}}"
+                           style="height:48px;v-text-anchor:middle;width:280px;"
+                           arcsize="8%"
+                           strokecolor="#1e8c3a"
+                           fillcolor="#28a745">
+                <w:anchorlock/>
+                <center style="color:#ffffff;font-family:Arial,sans-serif;font-size:16px;
+                               font-weight:700;">
+                  &#9989; Approve Payments
+                </center>
+              </v:roundrect>
+              <![endif]-->
+              <!--[if !mso]><!-->
+              <a href="{{APPROVE_URL}}" target="_blank"
+                 style="display:inline-block;background-color:#28a745;color:#ffffff;
+                        font-family:Arial,Helvetica,sans-serif;font-size:16px;
+                        font-weight:700;text-decoration:none;text-align:center;
+                        padding:0 32px;line-height:48px;height:48px;
+                        border-radius:6px;min-width:220px;
+                        -webkit-text-size-adjust:none;">
+                &#9989; Approve Payments
+              </a>
+              <!--<![endif]-->
+            </td>
+          </tr>
+
+          <!-- ── MSME ALERT BANNER (static reminder) ── -->
+          <tr>
+            <td style="padding:0 32px 28px 32px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"
+                     style="background-color:#fff5f5;border-left:4px solid #e94560;
+                            border-radius:0 4px 4px 0;">
+                <tr>
+                  <td style="padding:12px 16px;">
+                    <p style="margin:0;font-size:13px;color:#c0392b;font-weight:600;">
+                      MSME Compliance Reminder
+                    </p>
+                    <p style="margin:4px 0 0 0;font-size:13px;color:#7f1d1d;line-height:1.5;">
+                      Payments to MSME vendors must clear within 45 days of invoice date
+                      (Section 15, MSMED Act). Please verify deadlines with your CA.
+                    </p>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- ── DIVIDER ── -->
+          <tr>
+            <td style="padding:0 32px;">
+              <hr style="border:none;border-top:1px solid #e8e8ed;margin:0;" />
+            </td>
+          </tr>
+
+          <!-- ── FOOTER ── -->
+          <tr>
+            <td style="padding:20px 32px 28px 32px;background-color:#f9f9fb;
+                       border-radius:0 0 8px 8px;">
+              <p style="margin:0 0 8px 0;font-size:12px;color:#6b7280;line-height:1.6;">
+                This briefing was generated by PaySmart. Numbers are computed by deterministic
+                code, not AI. AI was used only to render the prose. Please verify compliance
+                deadlines with your CA.
+              </p>
+              <p style="margin:0;font-size:11px;color:#9ca3af;line-height:1.5;">
+                You are receiving this email because you are registered as a CFO user on
+                PaySmart.
+                <br />
+                <a href="#" style="color:#9ca3af;text-decoration:underline;">Unsubscribe</a>
+                &nbsp;&middot;&nbsp;
+                <a href="#" style="color:#9ca3af;text-decoration:underline;">Manage preferences</a>
+              </p>
+            </td>
+          </tr>
+
+        </table>
+        <!-- /Card -->
+
+      </td>
+    </tr>
+  </table>
+  <!-- /Outer wrapper -->
+
+</body>
+</html>

@@ -1,0 +1,764 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: PaySmart CFO — automated invoice ingestion, AI briefing, and CFO approval workflow
+
+# ---------------------------------------------------------------------------
+# Parameters
+# ---------------------------------------------------------------------------
+Parameters:
+  GuardrailIdParam:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /paysmart/guardrail_id
+    Description: Bedrock Guardrail ID (stored in SSM)
+
+  GuardrailVersionParam:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /paysmart/guardrail_version
+    Description: Bedrock Guardrail version (stored in SSM)
+
+  FromEmailParam:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /paysmart/from_email
+    Description: Verified SES sender address (stored in SSM)
+
+  CfoEmailParam:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /paysmart/cfo_email
+    Description: CFO recipient address (stored in SSM)
+
+# ---------------------------------------------------------------------------
+# Globals — applied to every Lambda function
+# ---------------------------------------------------------------------------
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - x86_64
+    Tracing: Active
+    LoggingConfig:
+      LogFormat: JSON
+      ApplicationLogLevel: INFO
+      SystemLogLevel: WARN
+
+# ---------------------------------------------------------------------------
+# Resources
+# ---------------------------------------------------------------------------
+Resources:
+
+  # -------------------------------------------------------------------------
+  # KMS key for DynamoDB encryption
+  # -------------------------------------------------------------------------
+  PaySmartKmsKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: PaySmart CFO — DynamoDB encryption key
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowRootFullAccess
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root"
+            Action: "kms:*"
+            Resource: "*"
+          - Sid: AllowDynamoDBUse
+            Effect: Allow
+            Principal:
+              Service: dynamodb.amazonaws.com
+            Action:
+              - kms:Decrypt
+              - kms:GenerateDataKey
+              - kms:DescribeKey
+            Resource: "*"
+
+  PaySmartKmsKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/paysmart-key
+      TargetKeyId: !Ref PaySmartKmsKey
+
+  # -------------------------------------------------------------------------
+  # DynamoDB single table
+  # -------------------------------------------------------------------------
+  PaySmartTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: paysmart
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref PaySmartKmsKey
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+
+  # -------------------------------------------------------------------------
+  # S3 invoice bucket
+  # -------------------------------------------------------------------------
+  InvoiceBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "paysmart-invoices-${AWS::AccountId}"
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !Ref PaySmartKmsKey
+            BucketKeyEnabled: true
+      NotificationConfiguration:
+        EventBridgeConfiguration:
+          EventBridgeEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  # -------------------------------------------------------------------------
+  # API Gateway HTTP API (approve endpoint)
+  # -------------------------------------------------------------------------
+  ApproveApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: prod
+      Description: PaySmart CFO approve endpoint
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowMethods:
+          - GET
+          - POST
+        AllowHeaders:
+          - Content-Type
+
+  # -------------------------------------------------------------------------
+  # Cognito User Pool (future web UI)
+  # -------------------------------------------------------------------------
+  PaySmartUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: paysmart-cfo-users
+      AutoVerifiedAttributes:
+        - email
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+      Schema:
+        - Name: email
+          AttributeDataType: String
+          Required: true
+          Mutable: true
+
+  PaySmartUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: paysmart-cfo-web
+      UserPoolId: !Ref PaySmartUserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+
+  # =========================================================================
+  # IAM Roles (one per Lambda function)
+  # =========================================================================
+
+  # --- IngestFunction role --------------------------------------------------
+  IngestFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "paysmart-ingest-role-${AWS::Region}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: IngestPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: TextractAccess
+                Effect: Allow
+                Action:
+                  - textract:AnalyzeExpense
+                Resource: "*"
+              - Sid: S3GetObject
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource: !Sub "arn:aws:s3:::paysmart-invoices-${AWS::AccountId}/*"
+              - Sid: DynamoDBWrite
+                Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt PaySmartTable.Arn
+              - Sid: KMSAccess
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:GenerateDataKey
+                Resource: !GetAtt PaySmartKmsKey.Arn
+
+  # --- EngineFunction role --------------------------------------------------
+  EngineFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "paysmart-engine-role-${AWS::Region}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: EnginePolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: DynamoDBReadWrite
+                Effect: Allow
+                Action:
+                  - dynamodb:Query
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:PutItem
+                Resource: !GetAtt PaySmartTable.Arn
+              - Sid: KMSAccess
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:GenerateDataKey
+                Resource: !GetAtt PaySmartKmsKey.Arn
+
+  # --- NarrateFunction role -------------------------------------------------
+  NarrateFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "paysmart-narrate-role-${AWS::Region}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: NarratePolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: DynamoDBAccess
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:PutItem
+                Resource: !GetAtt PaySmartTable.Arn
+              - Sid: BedrockInvokeModel
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                Resource:
+                  - !Sub "arn:aws:bedrock:ap-south-1::foundation-model/amazon.nova-pro-v1:0"
+                  - !Sub "arn:aws:bedrock:ap-south-1:${AWS::AccountId}:inference-profile/ap.amazon.nova-pro-v1:0"
+              - Sid: BedrockGuardrail
+                Effect: Allow
+                Action:
+                  - bedrock:ApplyGuardrail
+                Resource: !Sub "arn:aws:bedrock:ap-south-1:${AWS::AccountId}:guardrail/*"
+              - Sid: KMSAccess
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:GenerateDataKey
+                Resource: !GetAtt PaySmartKmsKey.Arn
+
+  # --- DeliverFunction role -------------------------------------------------
+  DeliverFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "paysmart-deliver-role-${AWS::Region}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: DeliverPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: DynamoDBAccess
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt PaySmartTable.Arn
+              - Sid: SESAccess
+                Effect: Allow
+                Action:
+                  - ses:SendEmail
+                  - ses:SendRawEmail
+                Resource: "*"
+              - Sid: KMSAccess
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:GenerateDataKey
+                Resource: !GetAtt PaySmartKmsKey.Arn
+
+  # --- ApproveFunction role -------------------------------------------------
+  ApproveFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "paysmart-approve-role-${AWS::Region}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ApprovePolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: DynamoDBConditionalUpdate
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt PaySmartTable.Arn
+              - Sid: KMSAccess
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:GenerateDataKey
+                Resource: !GetAtt PaySmartKmsKey.Arn
+
+  # --- Step Functions execution role ----------------------------------------
+  StateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "paysmart-statemachine-role-${AWS::Region}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: states.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: StateMachinePolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: InvokeLambdas
+                Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource:
+                  - !GetAtt EngineFunction.Arn
+                  - !GetAtt NarrateFunction.Arn
+                  - !GetAtt DeliverFunction.Arn
+              - Sid: XRayAccess
+                Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                  - xray:GetSamplingRules
+                  - xray:GetSamplingTargets
+                Resource: "*"
+              - Sid: CloudWatchLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogDelivery
+                  - logs:GetLogDelivery
+                  - logs:UpdateLogDelivery
+                  - logs:DeleteLogDelivery
+                  - logs:ListLogDeliveries
+                  - logs:PutResourcePolicy
+                  - logs:DescribeResourcePolicies
+                  - logs:DescribeLogGroups
+                Resource: "*"
+
+  # --- EventBridge Scheduler role -------------------------------------------
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "paysmart-scheduler-role-${AWS::Region}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SchedulerPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: StartStateMachine
+                Effect: Allow
+                Action:
+                  - states:StartExecution
+                Resource: !Ref PaySmartBriefingStateMachine
+
+  # =========================================================================
+  # Lambda Functions
+  # =========================================================================
+
+  IngestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: paysmart-ingest
+      CodeUri: functions/ingest/
+      Handler: handler.lambda_handler
+      Role: !GetAtt IngestFunctionRole.Arn
+      Timeout: 60
+      MemorySize: 512
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref PaySmartTable
+          BUCKET_NAME: !Sub "paysmart-invoices-${AWS::AccountId}"
+      Events:
+        S3InvoiceCreated:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source:
+                - aws.s3
+              detail-type:
+                - Object Created
+              detail:
+                bucket:
+                  name:
+                    - !Sub "paysmart-invoices-${AWS::AccountId}"
+
+  EngineFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: paysmart-engine
+      CodeUri: functions/engine/
+      Handler: handler.lambda_handler
+      Role: !GetAtt EngineFunctionRole.Arn
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref PaySmartTable
+
+  NarrateFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: paysmart-narrate
+      CodeUri: functions/narrate/
+      Handler: handler.lambda_handler
+      Role: !GetAtt NarrateFunctionRole.Arn
+      Timeout: 60
+      MemorySize: 256
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref PaySmartTable
+          BEDROCK_MODEL_ID: ap.amazon.nova-pro-v1:0
+          GUARDRAIL_ID: !Ref GuardrailIdParam
+          GUARDRAIL_VERSION: !Ref GuardrailVersionParam
+
+  DeliverFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: paysmart-deliver
+      CodeUri: functions/deliver/
+      Handler: handler.lambda_handler
+      Role: !GetAtt DeliverFunctionRole.Arn
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref PaySmartTable
+          FROM_EMAIL: !Ref FromEmailParam
+          CFO_EMAIL: !Ref CfoEmailParam
+          APPROVE_API_URL: !Sub "https://${ApproveApi}.execute-api.${AWS::Region}.amazonaws.com/prod/approve"
+
+  ApproveFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: paysmart-approve
+      CodeUri: functions/approve/
+      Handler: handler.lambda_handler
+      Role: !GetAtt ApproveFunctionRole.Arn
+      Timeout: 10
+      MemorySize: 128
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref PaySmartTable
+      Events:
+        ApproveGet:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ApproveApi
+            Path: /approve
+            Method: GET
+        ApprovePost:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ApproveApi
+            Path: /approve
+            Method: POST
+
+  # =========================================================================
+  # CloudWatch Log Group for State Machine
+  # =========================================================================
+  StateMachineLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/states/paysmart-briefing
+      RetentionInDays: 7
+
+  # =========================================================================
+  # Step Functions Express State Machine
+  # =========================================================================
+  PaySmartBriefingStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: PaySmartBriefing
+      Type: EXPRESS
+      Tracing:
+        Enabled: true
+      Role: !GetAtt StateMachineRole.Arn
+      Logging:
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt StateMachineLogGroup.Arn
+        IncludeExecutionData: true
+        Level: ALL
+      DefinitionSubstitutions:
+        EngineFunctionArn: !GetAtt EngineFunction.Arn
+        NarrateFunctionArn: !GetAtt NarrateFunction.Arn
+        DeliverFunctionArn: !GetAtt DeliverFunction.Arn
+      Definition:
+        Comment: PaySmart CFO daily briefing workflow
+        StartAt: RunEngine
+        States:
+          RunEngine:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: "${EngineFunctionArn}"
+              Payload.$: "$"
+            ResultSelector:
+              body.$: "$.Payload"
+            ResultPath: "$.engine_result"
+            Retry:
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 2
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals:
+                  - States.ALL
+                Next: NotifyFailure
+                ResultPath: "$.error"
+            Next: Narrate
+
+          Narrate:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: "${NarrateFunctionArn}"
+              Payload.$: "$"
+            ResultSelector:
+              body.$: "$.Payload"
+            ResultPath: "$.narrate_result"
+            Retry:
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 2
+                MaxAttempts: 2
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals:
+                  - States.ALL
+                Next: FallbackNarrate
+                ResultPath: "$.error"
+            Next: Deliver
+
+          FallbackNarrate:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: "${NarrateFunctionArn}"
+              Payload:
+                use_template: true
+            ResultSelector:
+              body.$: "$.Payload"
+            ResultPath: "$.narrate_result"
+            Retry:
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 2
+                MaxAttempts: 2
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals:
+                  - States.ALL
+                Next: NotifyFailure
+                ResultPath: "$.error"
+            Next: Deliver
+
+          Deliver:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: "${DeliverFunctionArn}"
+              Payload.$: "$"
+            ResultSelector:
+              body.$: "$.Payload"
+            ResultPath: "$.deliver_result"
+            Retry:
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 2
+                MaxAttempts: 2
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals:
+                  - States.ALL
+                Next: NotifyFailure
+                ResultPath: "$.error"
+            Next: Done
+
+          NotifyFailure:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: "${DeliverFunctionArn}"
+              Payload:
+                error_mode: true
+            ResultSelector:
+              body.$: "$.Payload"
+            ResultPath: "$.failure_result"
+            Retry:
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 2
+                MaxAttempts: 2
+                BackoffRate: 2
+            Next: Done
+
+          Done:
+            Type: Succeed
+
+  # =========================================================================
+  # EventBridge Scheduler — 9 AM IST (03:30 UTC) daily
+  # =========================================================================
+  DailyBriefingSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: paysmart-daily-briefing
+      Description: Triggers PaySmart CFO briefing at 9 AM IST (03:30 UTC) every day
+      ScheduleExpression: "cron(30 3 * * ? *)"
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !Ref PaySmartBriefingStateMachine
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: "{}"
+
+# ---------------------------------------------------------------------------
+# Outputs
+# ---------------------------------------------------------------------------
+Outputs:
+  TableName:
+    Description: DynamoDB single table name
+    Value: !Ref PaySmartTable
+    Export:
+      Name: !Sub "${AWS::StackName}-TableName"
+
+  BucketName:
+    Description: S3 invoice upload bucket
+    Value: !Sub "paysmart-invoices-${AWS::AccountId}"
+    Export:
+      Name: !Sub "${AWS::StackName}-BucketName"
+
+  ApproveApiUrl:
+    Description: HTTP API endpoint for CFO approval
+    Value: !Sub "https://${ApproveApi}.execute-api.${AWS::Region}.amazonaws.com/prod/approve"
+    Export:
+      Name: !Sub "${AWS::StackName}-ApproveApiUrl"
+
+  StateMachineArn:
+    Description: PaySmart Briefing state machine ARN
+    Value: !Ref PaySmartBriefingStateMachine
+    Export:
+      Name: !Sub "${AWS::StackName}-StateMachineArn"
+
+  UserPoolId:
+    Description: Cognito User Pool ID (future web UI)
+    Value: !Ref PaySmartUserPool
+    Export:
+      Name: !Sub "${AWS::StackName}-UserPoolId"
+
+  UserPoolClientId:
+    Description: Cognito App Client ID (future web UI)
+    Value: !Ref PaySmartUserPoolClient
+    Export:
+      Name: !Sub "${AWS::StackName}-UserPoolClientId"
